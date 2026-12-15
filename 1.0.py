@@ -1,6 +1,7 @@
-import os
+import argparse
 import re
 from collections import defaultdict
+from pathlib import Path
 import pdfplumber
 import pandas as pd
 
@@ -107,9 +108,15 @@ def parse_pdfs_in_dir(pdf_dir="."):
     max_week_seen = 0
     diag_rows = []
 
-    pdf_files = [os.path.join(pdf_dir, f) for f in os.listdir(pdf_dir) if f.lower().endswith(".pdf")]
+    pdf_files = sorted(
+        path for path in Path(pdf_dir).iterdir()
+        if path.is_file() and path.suffix.lower() == ".pdf"
+    )
+    if not pdf_files:
+        raise ValueError(f"目录中没有 PDF：{pdf_dir}")
+
     for pdf_path in pdf_files:
-        name = os.path.basename(pdf_path).split("(")[0]
+        name = re.split(r"[(（]", pdf_path.stem, maxsplit=1)[0].strip()
         names.add(name)
 
         # 记录“当前有效表头”（供跨页续表使用）
@@ -156,7 +163,7 @@ def parse_pdfs_in_dir(pdf_dir="."):
                         if active_sec_col is None or not active_days:
                             # 诊断：没有可继承的表头
                             diag_rows.append({
-                                "文件": os.path.basename(pdf_path),
+                                "文件": pdf_path.name,
                                 "页码": page_no,
                                 "表序": tbl_idx,
                                 "问题": "无表头且无可继承表头，跳过此表"
@@ -183,7 +190,7 @@ def parse_pdfs_in_dir(pdf_dir="."):
                             # 诊断：有 “节/周” 字样但没识别出周次
                             if ("节" in cell or "周" in cell) and not weeks:
                                 diag_rows.append({
-                                    "文件": os.path.basename(pdf_path),
+                                    "文件": pdf_path.name,
                                     "页码": page_no,
                                     "表序": tbl_idx,
                                     "星期": day,
@@ -200,13 +207,19 @@ def parse_pdfs_in_dir(pdf_dir="."):
                                     if weeks:
                                         max_week_seen = max(max_week_seen, max(weeks))
 
+        if active_sec_col is None:
+            raise ValueError(f"无法识别课表表头：{pdf_path.name}。请使用教务系统导出的 PDF。")
+
     return occupied, sorted(names), (max_week_seen if max_week_seen > 0 else 18), diag_rows
 
 # ---------------- 导出：每周分 sheet ----------------
 def make_weekly_sheets(pdf_dir=".", output="无课表.xlsx"):
     occupied, names, max_weeks, diag_rows = parse_pdfs_in_dir(pdf_dir)
 
-    with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
+    with pd.ExcelWriter(
+        output, engine="xlsxwriter",
+        engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}},
+    ) as writer:
         workbook = writer.book
 
         # 逐周写 sheet
@@ -238,5 +251,11 @@ def make_weekly_sheets(pdf_dir=".", output="无课表.xlsx"):
 
 # ---------------- 主入口 ----------------
 if __name__ == "__main__":
-    # 扫描当前目录下所有 PDF
-    make_weekly_sheets(pdf_dir=".", output="无课表.xlsx")
+    parser = argparse.ArgumentParser(description="从教务系统导出的 PDF 课表生成逐周无课表")
+    parser.add_argument("--input-dir", default=".", help="PDF 课表目录，默认当前目录")
+    parser.add_argument("--output", default="无课表.xlsx", help="生成的 Excel 文件路径")
+    args = parser.parse_args()
+    try:
+        make_weekly_sheets(pdf_dir=args.input_dir, output=args.output)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"生成失败：{error}\n")
