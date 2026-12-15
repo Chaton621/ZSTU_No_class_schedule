@@ -1,3 +1,2 @@
 pdfplumber>=0.11
-pandas>=2.0
 XlsxWriter>=3.1
